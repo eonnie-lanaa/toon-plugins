@@ -83,3 +83,8 @@ asks for the fee, and let them pay it.
 - The SLOP token's contract has an owner who can pause transfers. While it is paused, a
   SLOP refund waits.
 - Slop explains the fee at https://slop.cash/how-it-works#faq
+
+## Licence
+
+By submitting a contribution to this repository, you license it under the repository's
+[MIT License](LICENSE). You keep the copyright in your contribution.
