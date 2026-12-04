@@ -218,7 +218,8 @@ without publishing, as above.
 - `toon send` carries that request: `--method PUT`, a `--header` each for
   `Authorization: Nostr <the signed 24242, as unpadded base64url>`, `X-SHA-256: <blob id>` and
   `content-type: application/octet-stream`, and `--body <object file>`, whose bytes are sent
-  unchanged. Leave `--path` unset on a route that maps to `/upload`. Ask the cost first with the
+  unchanged. One send carries about 2 MiB, so a larger git object fails with `send_failed`
+  (`413 Payload Too Large`). Leave `--path` unset on a route that maps to `/upload`. Ask the cost first with the
   same request on `toon probe`, as "Finding out what a connector offers" in
   `operating-an-agent-node` says.
 - Read `response.status` in the report: `201` is accepted, and `response.body` is the blob
@@ -237,54 +238,84 @@ releases.
 128 KiB. So cut every file into pieces of **90,000 bytes** (120,000 characters of base64), and
 send a file of 90,000 bytes or less as one event with no `param` tags.
 
+That is one send per 90,000 bytes: 117 for a 10 MiB bundle and 1,166 for 100 MiB, each paying
+the route's `base`, all inside store's 60 minutes. Tell the operator how many sends each file
+needs before the first. A release of more than a few MiB is better left until `toon` signs
+larger chunks ([toon-protocol/toon-plugins#74](https://github.com/toon-protocol/toon-plugins/issues/74)):
+say so, and send one only with the operator's go-ahead.
+
 1. **Find the store route and its connector**: `toon describe <ilp-url>` for the connector the
    operator named, and look for a route ending in `.store` (on the devnet, `g.toon.store`).
    `<ilp-url>` is that connector's `/ilp` URL: give it as `--seal-to` below, and leave it out
    when the route is on your own connector. You need a peering that reaches it ("Finding out
-   what a connector offers" in `operating-an-agent-node`).
-2. **Sign each chunk** into a request file. Nothing is paid or sent. For chunk `00000` of a
-   bundle, with `uploadId` and `totalChunks` from the `git` skill's `references/recipes.md`:
+   what a connector offers" in `operating-an-agent-node`). Read the route's price here: a route
+   with none is **free**, and step 3 treats it differently.
+2. **Sign every chunk** of one file into request files, in the shell where the `git` skill's
+   `references/recipes.md` cut the file and set `$f`, `$uploadId` and `$totalChunks`. Nothing is
+   paid or sent:
 
    ```
-   base64 -w0 < my-repo-v1.2.0.bundle.chunk.00000 > piece.b64
-   tags=$(jq -cn --rawfile b piece.b64 --arg id "$uploadId" --arg n 0 --arg total "$totalChunks" \
-     '[["i",$b,"blob"],["bid","1","usdc"],["output","application/x-git-bundle"],
-       ["param","uploadId",$id],["param","chunkIndex",$n],["param","totalChunks",$total]]')
-   toon event sign --kind 5094 --tags "$tags" | jq -c '{event: .}' > request.00000.json
+   mime=application/x-git-bundle
+   rm -f "$f".request.*.json; n=0
+   for piece in "$f".chunk.*; do
+     base64 -w0 < "$piece" > piece.b64
+     tags=$(jq -cn --rawfile b piece.b64 --arg mime "$mime" --arg id "$uploadId" --arg n "$n" --arg total "$totalChunks" \
+       '[["i",$b,"blob"],["bid","1","usdc"],["output",$mime]]
+        + if $total == "1" then [] else
+          [["param","uploadId",$id],["param","chunkIndex",$n],["param","totalChunks",$total]] end')
+     toon event sign --kind 5094 --tags "$tags" > event.json \
+       && jq -c '{event: .}' event.json > "$f.request.$n.json" || { echo "chunk $n was not signed"; break; }
+     n=$((n + 1))
+   done
    ```
 
-   `chunkIndex` is the chunk's number with no leading zeros. `output` is the file's mime type.
-3. **Ask the price of every request**, and add the costs up:
+   `mime` is the file's mime type. The request for chunk `n` is `$f.request.<n>.json`, with `n`
+   counted from 0 and no leading zeros, as `chunkIndex` is.
+3. **Ask the price, and state the total before the first send.** Probe the request of chunk 0 and
+   of the last chunk, which is shorter:
 
    ```
-   toon probe <store-address> --seal-to <ilp-url> --body request.00000.json --json
+   toon probe <store-address> --seal-to <ilp-url> --body "$f.request.0.json" --json
    ```
 
-   Read `cost` when `"complete": true`. A probe with no amount pays nothing and does not reach
-   store. If one is `fulfilled` instead, the route charges nothing and that chunk has been
-   delivered: do not send it again. State the total for all files before the first send, and
-   read `toon limit show`: every send counts against the spending limit.
-4. **Send the requests of one file, one straight after another**:
+   Read `cost` when `"complete": true`: such a probe pays nothing and does not reach store. Every
+   chunk but the last costs what chunk 0 does, or one `per_kib` more where a longer `chunkIndex`
+   takes the request into another KiB, so the file costs chunk 0's cost times `totalChunks - 1`,
+   plus the last chunk's. Read `toon limit show`: every send counts against the spending limit.
+
+   **On a free route the probe is the upload.** A route that charges nothing, as store on your
+   own connector does, answers a probe with `"outcome": "fulfilled"`: the chunk was delivered,
+   and a file of one event is on Arweave for good. So on a free route state the total (the event
+   writes alone) and get the go-ahead first, then probe every request in order, within the
+   windows of step 4. Read each answer as step 4 does: the last one has the txId. Send nothing
+   that a probe delivered.
+4. **Send the requests of one file in order, one straight after another**, each with the cost of
+   its own probe or of chunk 0's:
 
    ```
-   toon send <store-address> --amount <cost> --seal-to <ilp-url> --body request.00000.json --yes --json
+   toon send <store-address> --amount <cost> --seal-to <ilp-url> --body "$f.request.0.json" --yes --json
    ```
 
-   Exit 0 and `"outcome": "fulfilled"` mean store answered. Its answer is the string
-   `response.body`: `jq -r '.response.body | fromjson | .txId'` prints `ack:<n>` for every chunk
-   but the last, and the Arweave txId for the last. Anything else, or a `response.status` that
-   is not `200`, is a failed chunk: start the file over as the `git` skill says, signing every
-   chunk again with a new `uploadId`.
+   Exit 0, `"outcome": "fulfilled"` and a `response.status` of `200` mean store took the chunk.
+   Its answer is the string `response.body`: `jq -r '.response.body | fromjson | .txId'` prints
+   `ack:<n>` for every chunk but the last, and the Arweave txId for the last. Otherwise:
+
+   - **Rejected with a `cost`**: the chunk costs that much. Nothing was paid; send the same
+     request again with that amount.
+   - **No answer, or a send that failed on the way**: send the same request again. Store answers
+     a chunk it already has the same way, and counts it once.
+   - **A refusal by store**: its words are the `message` in `response.body` (`response.status`
+     is `422` or `502`), or `reject.message` when the send was rejected. "The store job" in the
+     `git` skill says what each one means and what to do: `Server busy` is the same request
+     again later, and a dropped upload is the file again from step 2 with a new `uploadId`.
+
+   Store drops an upload when 120 seconds pass with no chunk, and 60 minutes after its first
+   chunk, so begin a file only when every request is signed and priced.
 5. **Publish the `3063`s, then the `30063`**, to the relay the repository is on:
    `toon event publish --kind 3063 --tags <json> --relay <ws-url> --yes --json`, then
    `toon event publish --kind 30063 --content <release notes> --tags <json> --relay <ws-url> --yes --json`
    (no `--relay` or `--yes` on your own relay). Each report has the signed event: its `id` is
    the `e` value. Query the tag's current release with `toon event query`.
-
-Store keeps a job's chunks for 5 minutes, and a file is one chunk per 90,000 bytes: a 10 MiB
-bundle is 117 sends, and 100 MiB is 1,166. Before the first send, tell the operator how many
-sends each file needs. If they may not all fit in the window, say that a failed attempt loses
-what it paid, and send only with their go-ahead.
 
 ## Relay settings the data skills mention
 
