@@ -198,8 +198,8 @@ Do the steps in order. Steps 1 to 4 pay nothing, and each can end the release.
    chunked job as it arrives, so it can refuse an oversized file only after the earlier chunks
    were paid for.
 4. **Show the price.** Find the store route (on the devnet, `g.toon.store`) as your client's
-   sending skill says. Split each file into chunks (step 5) and ask what each chunk's request
-   costs, the way your sending skill asks a price. Ask, do not compute: every chunk is a packet
+   sending skill says. Split each file into chunks (step 5) and ask what the chunks' requests
+   cost, the way your sending skill asks a price. Ask, do not compute: every chunk is a packet
    that pays the route's `base` once, plus `per_kib` for each started KiB of the whole sealed
    request, which is larger than the chunk. Add one event write per file and one for the release
    (steps 7 and 8), at the relay's write price. State the total and each file's size before the first payment, and do
@@ -263,26 +263,39 @@ a relay. Its content is empty and its tags are:
 | `i` | `["i", <base64 of the bytes>, "blob"]` |
 | `bid` | `["bid", <amount>, "usdc"]`: required and not empty, though store does not price on it: you pay the route's price |
 | `output` | `["output", <mime type>]`: the type the file is served as; `application/x-git-bundle` for the bundle |
-| `param` | on a chunk, all three: `["param", "uploadId", <a new UUID>]`, `["param", "chunkIndex", <index from 0>]` and `["param", "totalChunks", <count>]` |
+| `param` | on a chunk, all three: `["param", "uploadId", <a new random (version 4) UUID>]`, `["param", "chunkIndex", <index from 0>]` and `["param", "totalChunks", <count>]` |
 
 A file that fits one request of your client goes as one event with no `param` tags. A larger one
 goes in **chunks**: cut the file's bytes into pieces of the size your sending skill gives, and
 send one signed event per piece, each with its piece in `i` and the three `param` tags.
 `uploadId` and `totalChunks` are the same on every chunk of the file, and each file has its own
-`uploadId`.
+`uploadId`. Store refuses a chunk that lacks one of the three, and an `uploadId` that is not a
+version 4 UUID (`uuidgen -r` prints one).
 
-- **Sign every chunk first, then send them without pausing.** Store keeps a job's chunks for 5
-  minutes from the first to arrive, then drops them without saying so. Signing is free and is
-  outside that window.
+- **Sign every chunk first, then send them in order, one straight after another.** Store drops a
+  job when no chunk has arrived for 120 seconds, and 60 minutes after its first chunk whatever
+  else happens. Signing is free and is outside both windows.
 - **Read each answer.** It is JSON with `accept` and `txId`. For every chunk but the last, `txId`
-  is `ack:<chunkIndex>`: an acknowledgement, not a transaction. The answer to the chunk that
-  completes the file has the Arweave txId. A single-event job answers with the txId at once.
-- **When a chunk fails** (`accept` is false, the request is rejected, or the window passed),
-  start that file over from chunk 0 with a new `uploadId`. A chunk index sent twice under one
-  `uploadId` is refused. The chunks already paid for are spent, so say what the retry costs
-  before paying again.
-- A refusal that names `100 MiB` means the job went over the cap: step 3 was skipped or wrong.
-  Stop, and do not retry.
+  is `ack:<chunkIndex>`: an acknowledgement, not a transaction. The answer to the last chunk has
+  the Arweave txId, as does the answer to a single-event job. Any other `txId` before the last
+  chunk, or an `ack:` on the last, means the upload is not what you meant: stop, and check
+  `uploadId` and `totalChunks` before paying for anything more.
+- **When a send fails or gets no answer, send the same chunk again**, unchanged. Store gives the
+  same answer again (`ack:<chunkIndex>`, or the txId) and counts the chunk once.
+- **A refusal** has `accept` false and a `message`. Match on the phrase:
+
+  | The message has | What happened | Do |
+  | --- | --- | --- |
+  | `Server busy` | store holds as many unfinished uploads as it allows; the chunk was not taken | wait, then send the same chunk again |
+  | `Malformed chunk`, `totalChunks is` or `already received with different bytes` | the chunk was not taken; the upload is as it was | sign that chunk again with the right bytes and `param` tags, and send it |
+  | `expired`, `was refused earlier` or `failed at its last chunk` | the upload was dropped and nothing is on Arweave | start the file again from chunk 0: a new `uploadId`, every chunk signed again |
+  | `Arweave upload failed` (HTTP 502, code `T00`), on the last chunk or a single event | store had every byte and the upload failed; its chunks are dropped | send the whole file again with a new `uploadId` |
+  | `already uploaded as <txId>` | the file is on Arweave | use that txId and send nothing more |
+  | `Paid uploads are off on this store` | this store takes at most 107,520 bytes an upload, counted with the signature and tags, and refuses at the chunk that crosses it | stop, and use a store that serves paid uploads |
+  | `100 MiB` | the job went over the cap: step 3 was skipped or wrong | stop, and do not retry |
+
+  The chunks sent before an upload was dropped are paid for and spent. Say what starting again
+  costs before paying again.
 
 ### Read a release, and clone from its bundle
 

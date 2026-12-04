@@ -1,8 +1,9 @@
 # Recipes: git objects to blobs, and back
 
 Tested shell recipes for the git guide's object rules and for a release's files. They need `git`,
-`jq`, `curl`, `sha1sum` and `sha256sum`, and name no TOON client: uploading, signing and querying
-are your client's sending skill's.
+`jq`, `curl`, `sha1sum`, `sha256sum` and GNU `stat` (`stat -c`); the release recipes also need
+GNU `split` and `base64` (`-w0`) and util-linux `uuidgen`. They name no TOON client: uploading,
+signing and querying are your client's sending skill's.
 
 ## Read: the announcement and the state
 
@@ -132,17 +133,25 @@ total=0; for f in "$bundle" "${assets[@]}"; do total=$(( total + $(stat -c %s "$
 `git rev-parse "$tag"` is the tag object for an annotated tag, which is what the bundle's ref
 holds; `$commit` is the peeled commit id the events carry.
 
-This cuts one file into chunks, as `$f.chunk.00000` onwards, and prints what a `3063` and the
-store job need. `chunk` is the piece size your client's sending skill gives:
+This cuts one file into chunks, as `$f.chunk.00000` onwards, and sets what a `3063` and the
+store job need. `chunk` is the piece size your client's sending skill gives. It removes the
+chunk files of an earlier run first: a shorter file would otherwise leave old pieces behind, and
+they would be counted and uploaded:
 
 ```
 f=<file>; chunk=<bytes in a piece>
+rm -f "$f".chunk.*
 split -b "$chunk" -d -a 5 "$f" "$f.chunk."
-echo "x=$(sha256sum < "$f" | cut -c1-64) size=$(stat -c %s "$f") totalChunks=$(ls "$f".chunk.* | wc -l) uploadId=$(uuidgen)"
+x=$(sha256sum < "$f" | cut -c1-64); size=$(stat -c %s "$f")
+totalChunks=$(ls "$f".chunk.* | wc -l); uploadId=$(uuidgen -r)
+echo "x=$x size=$size totalChunks=$totalChunks uploadId=$uploadId"
 ```
 
-Chunk `n` is the `n`th file in name order, counted from 0, and its `i` value is
-`base64 -w0 < <chunk file>`. A file of one piece is sent as one event with no `param` tags.
+Run it in the shell that signs the chunks, which reads `$f`, `$totalChunks` and `$uploadId`.
+`uuidgen -r` gives the random (version 4) UUID store requires. Chunk `n` is the `n`th chunk file
+in name order, counted from 0, and its `i` value is `base64 -w0 < <chunk file>`. A file of one
+piece (`totalChunks` is 1) is sent as one event with no `param` tags. Keep other files off the
+`$f.chunk.` prefix: everything under it is counted as a chunk.
 
 ## Release: check a txId, then clone from a bundle
 
