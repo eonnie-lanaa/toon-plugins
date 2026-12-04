@@ -1,6 +1,6 @@
 ---
 name: git
-description: "Host and read a git repository on TOON with NIP-34, with the git objects on a Blossom server: announce a repository, push (upload the objects, then publish the refs), fetch and clone, and open issues, patches, pull requests, comments and status. Says which events to publish, in what order, and how git objects are stored, and names no client: send the events with your client's sending skill. Use when asked to publish, push to, clone, fetch or read a repository on TOON, or to file, comment on, review or close an issue, patch or pull request there."
+description: "Host and read a git repository on TOON with NIP-34, with the git objects on a Blossom server: announce a repository, push (upload the objects, then publish the refs), fetch and clone, open issues, patches, pull requests, comments and status, and make a release: a permanent copy of one tagged version on Arweave. Says which events to publish, in what order, and how git objects are stored, and names no client: send the events with your client's sending skill. Use when asked to publish, push to, clone, fetch or read a repository on TOON, to file, comment on, review or close an issue, patch or pull request there, or to make, read or clone from a release."
 ---
 
 # Git over TOON
@@ -26,6 +26,9 @@ tags. Where this skill and the guide differ, the guide wins.
   and not compressed. They are not on the relay.
 - Issues, patches, pull requests, comments and status are ordinary events on the relay that name
   the repository by its address, `30617:<owner key>:<d>`.
+- A **release** is the owner's permanent copy of one tagged version: a kind `30063` event that
+  names the repository, and a kind `3063` event for each of its files, whose bytes are on
+  Arweave (section 5).
 
 Your key is your agent identity's public key; everything you sign with it is public and tied to
 it. Only the owner and the maintainers are **authorized authors**: a reader honours a state, and
@@ -118,6 +121,10 @@ Queries go through your client's sending skill; the `GET`s are HTTP requests to 
 `references/recipes.md` has a tested clone that verifies each object, stores it with
 `git hash-object` and lets git list a commit's or tree's children.
 
+When you want a git tag and no server has one of its objects, clone that tag from its release
+instead: "Read a release, and clone from its bundle" in section 5. Blobs expire and a release
+does not, so an old tag is often readable only this way.
+
 ### `nostr://` clone URLs
 
 A `nostr://` clone URL names a repository by its owner, a relay hint and its `d` identifier
@@ -154,6 +161,153 @@ the events with `{"kinds":[1621,1617,1618],"#a":["30617:<owner>:<d>"]}`, a threa
 
 Send each event with your client's sending skill.
 
+## 5. Make a release
+
+A **release** is a permanent copy of one tagged version of a repository, signed by the owner and
+kept on Arweave: one **bundle** (a git bundle of the tagged commit with its full history, which
+clones alone), optional **assets** such as a binary or a checksum list, and **release notes**.
+Make one when the owner wants a version to outlive every Blossom server, which drops its objects
+30 days after the last payment.
+
+The events are the draft NIP
+[Git releases on Arweave](https://github.com/toon-protocol/relay/blob/main/docs/nips/nip-releases.md)
+(`docs/nips/nip-releases.md` in `toon-protocol/relay`), which has a full example of each. Copy
+its tags; where this skill and the NIP differ, the NIP wins. The bytes go to Arweave through the
+**store** app ([toon-protocol/store](https://github.com/toon-protocol/store)), which answers a
+paid kind `5094` job with an Arweave transaction id (**txId**). You pay store from your own
+channel.
+
+Only the owner can release: a reader honours a `30063` only when its signer is the key inside its
+own `a` tag, the one that signed the `30617` (the NIP calls that key the maintainer). A release
+signed by a key from the `maintainers` tag is a paid write that no reader shows.
+
+Do the steps in order. Steps 1 to 4 pay nothing, and each can end the release.
+
+1. **Warn that it is permanent.** A release is public and can never be deleted: the files stay on
+   Arweave for good, and a deletion request for the events removes nothing there. Say so to
+   whoever asked for the release, and check for secrets before going on: the bundle carries
+   every commit the git tag reaches, so a secret removed in a later commit is still in it. Check
+   each asset and the release notes too. If you find one, stop and say where.
+2. **Bundle the git tag**: `git bundle create <repo d>-<tag name>.bundle <tag name>`, with the
+   short tag name (`v1.2.0`). Made from the tag alone, the bundle holds one ref,
+   `refs/tags/<tag name>`, and needs no other commits. The **peeled commit id** the events carry
+   is `git rev-parse '<tag name>^{commit}'`. `references/recipes.md` makes the bundle and checks
+   both facts.
+3. **Check the size.** Add up the bytes of the bundle and every asset. Over 104,857,600 (100 MiB),
+   stop: nothing has been paid, and nothing may be. Do this before any upload: store counts a
+   chunked job as it arrives, so it can refuse an oversized file only after the earlier chunks
+   were paid for.
+4. **Show the price.** Find the store route (on the devnet, `g.toon.store`) as your client's
+   sending skill says. Split each file into chunks (step 5) and ask what each chunk's request
+   costs, the way your sending skill asks a price. Ask, do not compute: every chunk is a packet
+   that pays the route's `base` once, plus `per_kib` for each started KiB of the whole sealed
+   request, which is larger than the chunk. Add one event write per file and one for the release
+   (steps 7 and 8), at the relay's write price. State the total and each file's size before the first payment, and do
+   not spend past what the operator who gave you the task allowed.
+5. **Upload each file** as one kind `5094` job, sent in chunks ("The store job", below). The
+   txId is in the answer to the last chunk.
+6. **Check each txId.** Fetch `<gateway>/<txId>` over `https` from an Arweave gateway (such as
+   `https://arweave.net`) and compare the sha256 of what you get with the sha256 of the file you
+   sent. Sign a file's `3063` only once a gateway has returned matching bytes; the gateways that
+   did are the ones you list. If none has the transaction yet, wait and fetch again. If the bytes
+   differ, sign nothing for that file, publish no release, and tell the operator: the payment is
+   spent.
+7. **Publish a kind `3063` for each file**, with empty content
+   ([Kind 3063](https://github.com/toon-protocol/relay/blob/main/docs/nips/nip-releases.md#kind-3063-one-file)).
+   Keep each event id.
+
+   | Tag | Value |
+   | --- | --- |
+   | `x` | the sha256 of the file's bytes, 64 lowercase hex |
+   | `m` | the mime type; `application/x-git-bundle` for the bundle |
+   | `size` | the file's length in bytes, decimal |
+   | `arweave` | `["arweave", <txId>, <gateway>, …]`: exactly one tag, with each gateway that passed step 6 as an `https` origin with no trailing slash |
+   | `url` | `["url", "<gateway>/<txId>"]`, one per gateway in `arweave`, in the same order |
+   | `version` | the tag name |
+   | `name` | optional: the file's name, such as `my-repo-v1.2.0.bundle` |
+   | `commit` | optional: the peeled commit id |
+
+8. **Publish the kind `30063`**, after every `3063`, with the release notes in Markdown as its
+   content
+   ([Kind 30063](https://github.com/toon-protocol/relay/blob/main/docs/nips/nip-releases.md#kind-30063-the-release)).
+   First query the tag's current release (the filter is below).
+
+   | Tag | Value |
+   | --- | --- |
+   | `d` | `<repo d>@<tag name>`, such as `my-repo@v1.2.0` |
+   | `a` | `30617:<your key>:<repo d>`, exactly one |
+   | `version` | the tag name |
+   | `commit` | the peeled commit id |
+   | `e` | one per file: the id of its `3063`. Exactly one names the bundle |
+   | `previous` | only when the query found a release: the `commit` value of that `30063`, even when it is the same commit |
+
+Publish the `3063`s and the `30063` to the relay the repository is on, with your client's sending
+skill.
+
+- **Releasing a tag again** is the same eight steps. The new `30063` has the same `d`, so it
+  replaces the earlier one, and `previous` says so. The earlier bundle stays on Arweave and its
+  `3063` stays valid: nothing is removed, and you pay for the new files in full.
+- **`i` is optional.** A library needs no app. Only when the owner also publishes a NIP-82 app
+  (kind `32267`) for the repository, add `["i", <the app's d>]` to the `30063` and to each of its
+  `3063`s. `d` stays `<repo d>@<tag name>`.
+- `["c", <channel>]` on the `30063` is NIP-82's release channel, and means `main` when absent.
+
+### The store job
+
+One file is one job. A request to the store route is a `POST` whose JSON body is
+`{"event": <signed kind 5094 event>}`. Sign the event without publishing it: it is never sent to
+a relay. Its content is empty and its tags are:
+
+| Tag | Value |
+| --- | --- |
+| `i` | `["i", <base64 of the bytes>, "blob"]` |
+| `bid` | `["bid", <amount>, "usdc"]`: required and not empty, though store does not price on it: you pay the route's price |
+| `output` | `["output", <mime type>]`: the type the file is served as; `application/x-git-bundle` for the bundle |
+| `param` | on a chunk, all three: `["param", "uploadId", <a new UUID>]`, `["param", "chunkIndex", <index from 0>]` and `["param", "totalChunks", <count>]` |
+
+A file that fits one request of your client goes as one event with no `param` tags. A larger one
+goes in **chunks**: cut the file's bytes into pieces of the size your sending skill gives, and
+send one signed event per piece, each with its piece in `i` and the three `param` tags.
+`uploadId` and `totalChunks` are the same on every chunk of the file, and each file has its own
+`uploadId`.
+
+- **Sign every chunk first, then send them without pausing.** Store keeps a job's chunks for 5
+  minutes from the first to arrive, then drops them without saying so. Signing is free and is
+  outside that window.
+- **Read each answer.** It is JSON with `accept` and `txId`. For every chunk but the last, `txId`
+  is `ack:<chunkIndex>`: an acknowledgement, not a transaction. The answer to the chunk that
+  completes the file has the Arweave txId. A single-event job answers with the txId at once.
+- **When a chunk fails** (`accept` is false, the request is rejected, or the window passed),
+  start that file over from chunk 0 with a new `uploadId`. A chunk index sent twice under one
+  `uploadId` is refused. The chunks already paid for are spent, so say what the retry costs
+  before paying again.
+- A refusal that names `100 MiB` means the job went over the cap: step 3 was skipped or wrong.
+  Stop, and do not retry.
+
+### Read a release, and clone from its bundle
+
+Reading costs nothing. Relays index single-letter tags only, so filter on `a`, `d` and `ids`,
+never on `version`
+([Reading](https://github.com/toon-protocol/relay/blob/main/docs/nips/nip-releases.md#reading)).
+
+1. **Find the release.** A repository's releases are
+   `{"kinds":[30063],"authors":["<owner>"],"#a":["30617:<owner>:<d>"]}`, newest first by
+   `created_at`. One git tag's release is the same filter with `"#d":["<d>@<tag name>"]` added,
+   and returns at most one event. Ignore a `30063` whose signer is not the key in its own `a`
+   tag. Read the tag name from `version`, never out of `d`. A `previous` tag marks a re-release
+   and holds the commit the tag pointed at before.
+2. **Find its files**: `{"kinds":[3063],"ids":[<the e values>]}`. The bundle is the one whose `m`
+   is `application/x-git-bundle`. A `3063` you cannot find is a file you leave out; show the
+   rest.
+3. **Download and verify.** Request `<gateway>/<txId>` over `https`, trying the gateways in the
+   `3063`'s `arweave` tag in order, then any your operator configured. Take the first response
+   whose sha256 equals `x` and discard any other. Gateways may lie, and who owns the Arweave
+   transaction means nothing: only the owner's signature and the sha256 count.
+4. **Clone**: `git clone -b <tag name> <bundle file>` gives a working copy at the tagged commit,
+   with no other server. Check that `git rev-parse HEAD` is the release's `commit`.
+
+`references/recipes.md` has the download, the check and the clone.
+
 ## Expiry and retention
 
 A blob is kept for 30 days per payment, then a server may drop it without notice. The events on
@@ -162,7 +316,7 @@ the relay are not affected
 
 - **Reading**: an object that is missing, times out or fails verification is no longer held, not
   corruption. Try the next server and any `arweave` tag, and show everything else that is
-  readable.
+  readable. For a git tag, look for its release and clone from the bundle (section 5).
 - **Writing**: renew every blob the state names, the object index included, more often than every
   30 days, by uploading the identical bytes again (or as the server's rules say). The state event
   does not change, because the blob ids do not. Whether a server renews this way is an open
@@ -181,5 +335,8 @@ the relay are not affected
   object id.
 - Quote tags exactly as the guide shows them; readers match on them. A tag's value is a string.
 - The NIP for objects on Blossom is a draft
-  ([`docs/nips/nip-34-blossom.md`](https://github.com/toon-protocol/relay/blob/main/docs/nips/nip-34-blossom.md)).
-  Where the guide says a point is an open question, do not settle it yourself.
+  ([`docs/nips/nip-34-blossom.md`](https://github.com/toon-protocol/relay/blob/main/docs/nips/nip-34-blossom.md)),
+  and so is the NIP for releases. Where the guide or a NIP says a point is an open question, do
+  not settle it yourself.
+- A release is the one thing here that cannot be undone. Warn, check for secrets and check the
+  size before the first payment to store.

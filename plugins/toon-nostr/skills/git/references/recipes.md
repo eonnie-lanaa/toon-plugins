@@ -1,8 +1,8 @@
 # Recipes: git objects to blobs, and back
 
-Two tested shell recipes for the git guide's object rules. They need `git`, `jq`, `curl`,
-`sha1sum` and `sha256sum`, and name no TOON client: uploading and querying are your client's
-sending skill's.
+Tested shell recipes for the git guide's object rules and for a release's files. They need `git`,
+`jq`, `curl`, `sha1sum` and `sha256sum`, and name no TOON client: uploading, signing and querying
+are your client's sending skill's.
 
 ## Read: the announcement and the state
 
@@ -111,3 +111,60 @@ It looks a blob id up in the `blossom` tags only, and tries one server. When an 
 tag there, look in the `blossom-index`, then an `arweave` tag, and try the next server on any
 failure, as the guide's [3. Fetch and clone](https://github.com/toon-protocol/relay/blob/main/docs/apps/git.md#3-fetch-and-clone)
 says.
+
+## Release: the bundle, the size and the chunks
+
+For steps 2, 3 and 5 of "Make a release". This bundles the git tag and stops unless the bundle
+holds exactly `refs/tags/<tag name>` and needs no other commit, then stops if the bundle and the
+assets together are over the cap. Nothing here pays:
+
+```
+d=<repo d>; tag=<tag name>; assets=(<asset files, or nothing>)
+bundle=$d-$tag.bundle
+git bundle create "$bundle" "$tag"
+commit=$(git rev-parse "$tag^{commit}")
+[ "$(git bundle list-heads "$bundle")" = "$(git rev-parse "$tag") refs/tags/$tag" ] || { echo "not a bundle of $tag alone"; exit 1; }
+git bundle verify "$bundle" 2>&1 | grep -q 'records a complete history' || { echo "the bundle needs other commits"; exit 1; }
+total=0; for f in "$bundle" "${assets[@]}"; do total=$(( total + $(stat -c %s "$f") )); done
+[ "$total" -le 104857600 ] || { echo "$total bytes is over the 100 MiB cap: release nothing"; exit 1; }
+```
+
+`git rev-parse "$tag"` is the tag object for an annotated tag, which is what the bundle's ref
+holds; `$commit` is the peeled commit id the events carry.
+
+This cuts one file into chunks, as `$f.chunk.00000` onwards, and prints what a `3063` and the
+store job need. `chunk` is the piece size your client's sending skill gives:
+
+```
+f=<file>; chunk=<bytes in a piece>
+split -b "$chunk" -d -a 5 "$f" "$f.chunk."
+echo "x=$(sha256sum < "$f" | cut -c1-64) size=$(stat -c %s "$f") totalChunks=$(ls "$f".chunk.* | wc -l) uploadId=$(uuidgen)"
+```
+
+Chunk `n` is the `n`th file in name order, counted from 0, and its `i` value is
+`base64 -w0 < <chunk file>`. A file of one piece is sent as one event with no `param` tags.
+
+## Release: check a txId, then clone from a bundle
+
+For step 6 of "Make a release", and for reading one. This fetches a file from the first gateway
+that returns bytes whose sha256 is `x`: when releasing, `x` is the sha256 of the file you sent;
+when reading, it is the `3063`'s `x` tag and the gateways are its `arweave` tag's, in order:
+
+```
+txid=<txId>; x=<sha256>; out=<where to save it>; gateways=(https://arweave.net <more gateways>)
+for g in "${gateways[@]}"; do
+  curl -sfL --proto =https --proto-redir =https --max-time 600 --max-filesize 104857600 "$g/$txid" -o "$out" \
+    && [ "$(sha256sum < "$out" | cut -c1-64)" = "$x" ] && { echo "ok $g"; break; }
+  rm -f "$out"; echo "no match at $g"
+done
+[ -f "$out" ] || echo "no gateway returned the bytes: sign nothing, use nothing"
+```
+
+When releasing, the gateways that print `ok` are the ones the `3063` lists, so run it for each
+gateway you mean to list rather than stopping at the first.
+
+A verified bundle clones with no other server. `commit` is the release's `commit` tag:
+
+```
+git clone -q -b "$tag" "$out" "$d" && [ "$(git -C "$d" rev-parse HEAD)" = "$commit" ] || echo "not the released commit"
+```

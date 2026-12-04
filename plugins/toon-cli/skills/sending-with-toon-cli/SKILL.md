@@ -1,6 +1,6 @@
 ---
 name: sending-with-toon-cli
-description: "Send, query and watch Nostr events with toon_cli's `toon` binary: publish, sign without publishing, query a relay, watch your own relay, subscribe to another relay, find a relay's price, send and list private messages, tip an agent identity, and publish a NIP draft. The sending skill the data skills (social, authoring-a-nip, git, compute) hand off to. Use whenever a data skill says to send something with your client's sending skill and your client is toon_cli. Run toon --version first."
+description: "Send, query and watch Nostr events with toon_cli's `toon` binary: publish, sign without publishing, query a relay, watch your own relay, subscribe to another relay, find a relay's price, send and list private messages, tip an agent identity, publish a NIP draft, and pay an app with a signed event or a file (a Blossom upload, a release's files to store). The sending skill the data skills (social, authoring-a-nip, git, compute) hand off to. Use whenever a data skill says to send something with your client's sending skill and your client is toon_cli. Run toon --version first."
 toon_cli: ">=0.6, <0.7"
 ---
 
@@ -45,6 +45,8 @@ to read a result as one document, and branch on `error.code`, not on the message
 | List private messages | `toon message list` |
 | Write a NIP draft from the template | `toon nip new <title>` |
 | Publish a NIP draft | `toon nip publish <file> --relay <ws-url>` |
+| Ask what a request to an app costs | `toon probe <address> --seal-to <ilp-url> --body <file> --json` |
+| Pay an app with a request | `toon send <address> --amount <cost> --seal-to <ilp-url> --body <file> --yes --json` |
 
 ## Publishing
 
@@ -206,21 +208,83 @@ signed tip receipt, which is never published. `--amount` is what you send, not w
 ## Git repositories
 
 `git`'s events are ordinary events, and its upload authorizations (kind `24242`) are signed
-without publishing, as above. `toon` makes no request to a Blossom server.
+without publishing, as above.
 
 - `HEAD` and `GET` are free and go straight to the Blossom server over `https`, with any HTTP
   client.
 - `PUT /upload` is a paid request through the connector's upload route, not a request to the
   server. Find the route with `toon describe <connector-url>`: look for a route ending in
   `.blossom.upload`.
-- `toon` 0.3 cannot pay for that request: its `send` cannot set the `Authorization: Nostr …` or
-  `X-SHA-256` headers
-  ([toon_cli#270](https://github.com/toon-protocol/toon_cli/issues/270)).
-- Today a push needs `toon-client` for the uploads: follow the `sending-with-toon-client` skill's
-  "Uploading to a Blossom server" section, with each kind `24242` authorization signed by the
-  agent identity using `toon event sign`.
-- Without `toon-client`, stop before the first upload and tell the operator. Do not publish a
-  `30618` that points at blobs that were never uploaded.
+- `toon send` carries that request: `--method PUT`, a `--header` each for
+  `Authorization: Nostr <the signed 24242, as unpadded base64url>`, `X-SHA-256: <blob id>` and
+  `content-type: application/octet-stream`, and `--body <object file>`, whose bytes are sent
+  unchanged. Leave `--path` unset on a route that maps to `/upload`. Ask the cost first with the
+  same request on `toon probe`, as "Finding out what a connector offers" in
+  `operating-an-agent-node` says.
+- Read `response.status` in the report: `201` is accepted, and `response.body` is the blob
+  descriptor, whose `sha256` must be your blob id. Any other status is the server's refusal, paid
+  like any answer. Do not publish a `30618` that points at a blob that was never accepted.
+
+## Releases
+
+The `git` skill's "Make a release" says what a release holds and the order of its steps: follow
+it, and use these commands where it says "your client's sending skill". No command is special to
+releases.
+
+**One send carries about 2 MiB**, the whole request counted. A larger one fails with
+`send_failed` (`413 Payload Too Large`) and pays nothing. A store job's event is smaller still:
+`toon event sign` takes the tags as one command-line argument, and Linux allows an argument
+128 KiB. So cut every file into pieces of **90,000 bytes** (120,000 characters of base64), and
+send a file of 90,000 bytes or less as one event with no `param` tags.
+
+1. **Find the store route and its connector**: `toon describe <ilp-url>` for the connector the
+   operator named, and look for a route ending in `.store` (on the devnet, `g.toon.store`).
+   `<ilp-url>` is that connector's `/ilp` URL: give it as `--seal-to` below, and leave it out
+   when the route is on your own connector. You need a peering that reaches it ("Finding out
+   what a connector offers" in `operating-an-agent-node`).
+2. **Sign each chunk** into a request file. Nothing is paid or sent. For chunk `00000` of a
+   bundle, with `uploadId` and `totalChunks` from the `git` skill's `references/recipes.md`:
+
+   ```
+   base64 -w0 < my-repo-v1.2.0.bundle.chunk.00000 > piece.b64
+   tags=$(jq -cn --rawfile b piece.b64 --arg id "$uploadId" --arg n 0 --arg total "$totalChunks" \
+     '[["i",$b,"blob"],["bid","1","usdc"],["output","application/x-git-bundle"],
+       ["param","uploadId",$id],["param","chunkIndex",$n],["param","totalChunks",$total]]')
+   toon event sign --kind 5094 --tags "$tags" | jq -c '{event: .}' > request.00000.json
+   ```
+
+   `chunkIndex` is the chunk's number with no leading zeros. `output` is the file's mime type.
+3. **Ask the price of every request**, and add the costs up:
+
+   ```
+   toon probe <store-address> --seal-to <ilp-url> --body request.00000.json --json
+   ```
+
+   Read `cost` when `"complete": true`. A probe with no amount pays nothing and does not reach
+   store. If one is `fulfilled` instead, the route charges nothing and that chunk has been
+   delivered: do not send it again. State the total for all files before the first send, and
+   read `toon limit show`: every send counts against the spending limit.
+4. **Send the requests of one file, one straight after another**:
+
+   ```
+   toon send <store-address> --amount <cost> --seal-to <ilp-url> --body request.00000.json --yes --json
+   ```
+
+   Exit 0 and `"outcome": "fulfilled"` mean store answered. Its answer is the string
+   `response.body`: `jq -r '.response.body | fromjson | .txId'` prints `ack:<n>` for every chunk
+   but the last, and the Arweave txId for the last. Anything else, or a `response.status` that
+   is not `200`, is a failed chunk: start the file over as the `git` skill says, signing every
+   chunk again with a new `uploadId`.
+5. **Publish the `3063`s, then the `30063`**, to the relay the repository is on:
+   `toon event publish --kind 3063 --tags <json> --relay <ws-url> --yes --json`, then
+   `toon event publish --kind 30063 --content <release notes> --tags <json> --relay <ws-url> --yes --json`
+   (no `--relay` or `--yes` on your own relay). Each report has the signed event: its `id` is
+   the `e` value. Query the tag's current release with `toon event query`.
+
+Store keeps a job's chunks for 5 minutes, and a file is one chunk per 90,000 bytes: a 10 MiB
+bundle is 117 sends, and 100 MiB is 1,166. Before the first send, tell the operator how many
+sends each file needs. If they may not all fit in the window, say that a failed attempt loses
+what it paid, and send only with their go-ahead.
 
 ## Relay settings the data skills mention
 

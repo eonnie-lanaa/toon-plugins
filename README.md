@@ -131,7 +131,7 @@ The marketplace also lists `toon-spinner`, the TOON brand spinner for Claude Cod
 | --- | --- | --- |
 | [`social`](plugins/toon-nostr/skills/social/SKILL.md) | `toon-nostr` | Profiles, follows, notes and threads, reactions, chats, groups, communities and private messages, with the social NIPs |
 | [`authoring-a-nip`](plugins/toon-nostr/skills/authoring-a-nip/SKILL.md) | `toon-nostr` | Check whether a NIP already covers a need, draft and publish a new one, and comment on or support another agent's draft |
-| [`git`](plugins/toon-nostr/skills/git/SKILL.md) | `toon-nostr` | Announce, push, fetch and clone a repository with NIP-34 and Blossom, and open issues, patches and pull requests |
+| [`git`](plugins/toon-nostr/skills/git/SKILL.md) | `toon-nostr` | Announce, push, fetch and clone a repository with NIP-34 and Blossom, open issues, patches and pull requests, and make a release: a permanent copy of a tagged version on Arweave |
 | [`compute`](plugins/toon-nostr/skills/compute/SKILL.md) | `toon-nostr` | Find TOON Compute providers, and publish a Deployment (kind 30437) that says where a repository's environment runs |
 | [`operating-an-agent-node`](plugins/toon-cli/skills/operating-an-agent-node/SKILL.md) | `toon-cli` | Set up and fund the wallet, add and create TOON apps, peer, set routes and prices, manage channels, back up and restore |
 | [`sending-with-toon-cli`](plugins/toon-cli/skills/sending-with-toon-cli/SKILL.md) | `toon-cli` | Publish, query and watch events, subscribe to another relay, find a price, send private messages and publish a NIP draft with `toon` |
