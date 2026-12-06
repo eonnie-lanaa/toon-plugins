@@ -91,7 +91,7 @@ export function gateFromCi(ciYaml: string | null): Gate {
   if (!isRecord(doc)) {
     throw new Error('ci.yml is not a valid workflow: expected a mapping at the top level.');
   }
-  const jobs = doc.jobs ?? {};
+  const jobs = doc.jobs === undefined ? {} : doc.jobs;
   if (!isRecord(jobs)) {
     throw new Error('ci.yml is not a valid workflow: `jobs` must be a mapping.');
   }
@@ -103,7 +103,7 @@ export function gateFromCi(ciYaml: string | null): Gate {
   if (!isRecord(job)) {
     throw new Error(`ci.yml is not a valid workflow: job \`${jobName}\` must be a mapping.`);
   }
-  const stepsRaw = job.steps ?? [];
+  const stepsRaw = job.steps === undefined ? [] : job.steps;
   if (!Array.isArray(stepsRaw)) {
     throw new Error(`ci.yml is not a valid workflow: \`steps\` of job \`${jobName}\` must be a list.`);
   }

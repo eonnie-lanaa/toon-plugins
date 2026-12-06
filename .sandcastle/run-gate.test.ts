@@ -107,6 +107,14 @@ test('a ci.yml whose jobs, gate job, or steps have the wrong shape is an error',
   );
 });
 
+test('an explicitly null jobs or steps is an error, not a silent empty gate', () => {
+  assert.throws(() => gateFromCi('jobs:\n'), /`jobs` must be a mapping/);
+  assert.throws(
+    () => gateFromCi('jobs:\n  gate:\n    steps:\n'),
+    /`steps`.*must be a list/,
+  );
+});
+
 test('a GitHub expression in env or working-directory skips the step too', () => {
   const { steps, notes } = gateFromCi(
     'jobs:\n  gate:\n    steps:\n      - name: Secretive\n        env:\n          T: ${{ secrets.T }}\n        run: make\n'
